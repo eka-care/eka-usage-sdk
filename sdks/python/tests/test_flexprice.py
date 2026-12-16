@@ -376,3 +376,88 @@ def test_queue_full_drops_and_reports():
     gate.set()
     fwd.shutdown()
     assert any("queue full" in e for e in errors)
+
+
+# ------------------------------------------------ cache tokens in metadata
+
+
+def _sent(fake):
+    return sorted((e["properties"]["metric_type"], e["properties"]["quantity"]) for e in fake.events)
+
+
+def test_cache_tokens_in_metadata_are_sent_as_their_own_metrics():
+    fake = FakeFlexprice()
+    client, mp = make_client(fake)
+    meta = {
+        "session_id": "s1",
+        "msg_id": "m1",
+        "cache_write_5m_tokens": 250,
+        "cache_write_1h_tokens": 4000,
+        "cache_read_tokens": 200,
+    }
+    client.record("ws_1", "agent", "input_token", quantity=1200, metadata=meta)
+    client.shutdown()
+    assert len(mp.produced) == 1  # Kafka still gets one event, metadata untouched
+    assert _sent(fake) == [
+        ("cache_read_token", 200.0),
+        ("cache_write_1h_token", 4000.0),
+        ("cache_write_5m_token", 250.0),
+        ("input_token", 1200.0),
+    ]
+    # same timestamp as the token event they came with
+    assert len({e["timestamp"] for e in fake.events}) == 1
+
+
+def test_cache_tokens_also_read_from_output_token_metadata():
+    fake = FakeFlexprice()
+    client, _ = make_client(fake)
+    client.record("ws_1", "agent", "input_token", quantity=10, metadata={"session_id": "s1"})
+    client.record("ws_1", "agent", "output_token", quantity=5, metadata={"cache_read_tokens": 70})
+    client.shutdown()
+    assert _sent(fake) == [("cache_read_token", 70.0), ("input_token", 10.0), ("output_token", 5.0)]
+
+
+def test_missing_zero_or_null_cache_keys_send_nothing_extra():
+    fake = FakeFlexprice()
+    client, _ = make_client(fake)
+    client.record("ws_1", "agent", "input_token", quantity=1)
+    client.record("ws_1", "agent", "input_token", quantity=2, metadata={"session_id": "s1"})
+    client.record(
+        "ws_1", "agent", "output_token", quantity=3,
+        metadata={"cache_read_tokens": 0, "cache_write_5m_tokens": None},
+    )
+    client.shutdown()
+    assert _sent(fake) == [("input_token", 1.0), ("input_token", 2.0), ("output_token", 3.0)]
+
+
+def test_numeric_string_cache_value_is_accepted():
+    fake = FakeFlexprice()
+    client, _ = make_client(fake)
+    client.record("ws_1", "agent", "input_token", quantity=1, metadata={"cache_write_1h_tokens": "300"})
+    client.shutdown()
+    assert ("cache_write_1h_token", 300.0) in _sent(fake)
+
+
+@pytest.mark.parametrize("bad", ["abc", -5, True, [1], float("nan")])
+def test_invalid_cache_value_is_reported_and_skipped(bad):
+    fake = FakeFlexprice()
+    errors = []
+    client, mp = make_client(fake, on_error=lambda e, c: errors.append(c))
+    client.record(
+        "ws_1", "agent", "input_token", quantity=1,
+        metadata={"cache_read_tokens": bad, "cache_write_5m_tokens": 40},
+    )
+    client.shutdown()
+    assert len(mp.produced) == 1
+    assert _sent(fake) == [("cache_write_5m_token", 40.0), ("input_token", 1.0)]  # others unaffected
+    assert [c["key"] for c in errors if c and c.get("phase") == "flexprice_metadata"] == ["cache_read_tokens"]
+
+
+def test_cache_metadata_ignored_on_error_status_and_other_metrics():
+    fake = FakeFlexprice()
+    client, _ = make_client(fake)
+    meta = {"cache_read_tokens": 99}
+    client.record("ws_1", "agent", "input_token", quantity=1, status="error", metadata=meta)
+    client.record("ws_1", "agent", "tool_call", metadata=meta)
+    client.shutdown()
+    assert fake.events == []

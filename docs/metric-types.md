@@ -30,8 +30,31 @@ Kafka rather than instead of it. This is exploratory: Flexprice is used for
 metering and entitlement alerts only, not for billing.
 
 **What is sent:** `product="agent"`, `status="ok"` (any `idp`), and
-`metric_type` one of `input_token`, `output_token`, `cache_write_5m_token`,
-`cache_write_1h_token`, `cache_read_token`. All other events stay on Kafka only.
+`metric_type` `input_token` or `output_token`. All other events stay on Kafka only.
+
+Cache tokens are not separate `record()` calls. They come in the `metadata` of
+the `input_token` or `output_token` event, each key optional, and each becomes
+its own Flexprice metric with the same timestamp:
+
+| `metadata` key          | Flexprice `metric_type` |
+| ----------------------- | ----------------------- |
+| `cache_write_5m_tokens` | `cache_write_5m_token`  |
+| `cache_write_1h_tokens` | `cache_write_1h_token`  |
+| `cache_read_tokens`     | `cache_read_token`      |
+
+```python
+client.record(ws, "agent", "input_token", quantity=1200, metadata={
+    "session_id": "s1", "msg_id": "m1",
+    "cache_write_5m_tokens": 250, "cache_write_1h_tokens": 4000, "cache_read_tokens": 200,
+})
+```
+
+Put each call's cache values on one event only (input or output), or they
+are counted twice. Missing, `null` or `0` values are skipped; a value that is
+not a non-negative number is reported through `on_error`
+(`phase="flexprice_metadata"`) and skipped. Kafka receives the event with its
+metadata unchanged. Recording `cache_*_token` as a `metric_type` directly still
+works.
 
 **How:** `record()` writes to Kafka as before, then puts a copy on an
 in-memory queue and returns. A background thread:

@@ -21,7 +21,9 @@ from .constants import (
     ENV_FLEXPRICE_API_KEY,
     ENV_FLEXPRICE_ENABLED,
     ENV_EKA_ENV,
+    FLEXPRICE_CACHE_METADATA_KEYS,
     FLEXPRICE_METRIC_TYPES,
+    FLEXPRICE_TOKEN_METRIC_TYPES,
     FLEXPRICE_PRODUCT,
     JUGAAD_BASE_URLS,
     SDK_LANGUAGE,
@@ -147,7 +149,9 @@ class EkaClient:
                 "ts": _utc_now_iso(),
             }
             self._produce(USAGE_TOPIC, workspace_id, event)
-            self._forward_to_flexprice(workspace_id, product, metric_type, quantity, status, event["ts"])
+            self._forward_to_flexprice(
+                workspace_id, product, metric_type, quantity, status, event["ts"], metadata
+            )
         except Exception as e:
             self._handle_error(e, {"workspace_id": workspace_id, "product": product, "metric_type": metric_type})
 
@@ -211,6 +215,7 @@ class EkaClient:
         quantity: float,
         status: str,
         ts: str,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
         if (
             self._flexprice is None
@@ -223,6 +228,41 @@ class EkaClient:
             self._flexprice.enqueue(workspace_id, metric_type, quantity, self.service_name, ts)
         except Exception as e:
             self._handle_error(e, {"phase": "flexprice_enqueue", "workspace_id": workspace_id})
+            return
+        if metric_type in FLEXPRICE_TOKEN_METRIC_TYPES and metadata:
+            self._forward_cache_tokens(workspace_id, metadata, ts)
+
+    def _forward_cache_tokens(self, workspace_id: str, metadata: Dict[str, Any], ts: str) -> None:
+        """Send cache token counts carried in an input/output_token event's metadata.
+
+        Each key is optional; absent or zero values are skipped. A value that is
+        not a non-negative number is reported via on_error and skipped, without
+        affecting the other keys or the token event itself.
+        """
+        if not isinstance(metadata, dict):
+            return
+        for key, cache_metric in FLEXPRICE_CACHE_METADATA_KEYS.items():
+            if key not in metadata or metadata[key] is None:
+                continue
+            raw = metadata[key]
+            try:
+                if isinstance(raw, bool):
+                    raise ValueError("boolean")
+                qty = float(raw)
+                if qty != qty or qty < 0 or qty == float("inf"):
+                    raise ValueError("not a finite non-negative number")
+            except (TypeError, ValueError) as e:
+                self._handle_error(
+                    ValidationError(f"metadata[{key!r}]={raw!r} is not a valid token count ({e})"),
+                    {"phase": "flexprice_metadata", "workspace_id": workspace_id, "key": key},
+                )
+                continue
+            if qty == 0:
+                continue
+            try:
+                self._flexprice.enqueue(workspace_id, cache_metric, qty, self.service_name, ts)
+            except Exception as e:
+                self._handle_error(e, {"phase": "flexprice_enqueue", "workspace_id": workspace_id})
 
     def _produce(self, topic: str, partition_key: str, event: Dict[str, Any]) -> None:
         payload = json.dumps(event, separators=(",", ":")).encode("utf-8")

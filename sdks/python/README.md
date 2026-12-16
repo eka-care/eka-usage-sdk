@@ -27,9 +27,10 @@ Kafka connection and tuning come from environment variables:
 
 ### Flexprice (optional)
 
-Agent token metrics (`input_token`, `output_token`, `cache_write_5m_token`,
-`cache_write_1h_token`, `cache_read_token`, `status="ok"`) are also sent to
-Flexprice from a background thread when these are set:
+Agent `input_token` / `output_token` events with `status="ok"` are also sent to
+Flexprice from a background thread, together with any `cache_write_5m_tokens`,
+`cache_write_1h_tokens` and `cache_read_tokens` found in their `metadata`
+(see `docs/metric-types.md`), when these are set:
 
 | Env var                  | Notes                                     |
 | ------------------------ | ----------------------------------------- |
