@@ -7,8 +7,8 @@ from eka_usage import EkaClient
 from eka_usage.flexprice import FlexpriceForwarder
 from tests.mock_producer import MockProducer
 
-BASE = "https://flexprice.test/v1"
-JUGAAD = "https://jugaad.test"
+BASE = "https://api.cloud.flexprice.io/v1"  # fixed in the SDK
+JUGAAD = "https://jugaad.dev.eka.care"
 JUGAAD_URL = JUGAAD + "/onboarding/api/v1/flexprice/metering-customer/"
 
 
@@ -21,6 +21,8 @@ class FakeFlexprice:
         self.calls = []
         self.lock = threading.Lock()
         self.fail = {}  # (method, url_prefix) -> status to return once
+        self.jugaad_status = 200  # set != 200 to keep jugaad failing
+        self.log = []  # ("setup_ok", ws) / ("bulk", ws) in call order
 
     def __call__(self, method, url, headers, body):
         with self.lock:
@@ -32,13 +34,17 @@ class FakeFlexprice:
             if url == JUGAAD_URL:
                 assert method == "POST"
                 assert "x-api-key" not in headers  # never leak the Flexprice key to jugaad
+                if self.jugaad_status != 200:
+                    return self.jugaad_status, {"error": "down"}
                 ws = json.loads(headers["jwt-payload"])["b-id"]
                 self.provisioned.add(ws)
+                self.log.append(("setup_ok", ws))
                 return 200, {"status": "success", "data": {"external_customer_id": ws}}
             assert url.startswith(BASE), url
             assert headers["x-api-key"] == "key"
             if method == "POST" and url == BASE + "/events/bulk":
                 self.events.extend(body["events"])
+                self.log.extend(("bulk", e["external_customer_id"]) for e in body["events"])
                 return 202, {"message": "ok"}
         raise AssertionError(f"unexpected call {method} {url}")
 
@@ -56,8 +62,7 @@ def make_client(fake, **kwargs):
         producer=mp,
         flexprice_enabled=True,
         flexprice_api_key="key",
-        flexprice_base_url=BASE,
-        jugaad_base_url=JUGAAD,
+        environment="dev",
         flexprice_transport=fake,
     )
     opts.update(kwargs)
@@ -69,8 +74,7 @@ def _clear_flexprice_env(monkeypatch):
     for k in (
         "EKA_FLEXPRICE_ENABLED",
         "EKA_FLEXPRICE_API_KEY",
-        "EKA_FLEXPRICE_BASE_URL",
-        "EKA_JUGAAD_BASE_URL",
+        "EKA_ENV",
     ):
         monkeypatch.delenv(k, raising=False)
 
@@ -103,6 +107,7 @@ def test_provisions_workspace_via_jugaad_then_ingests():
     assert urls.index(("POST", JUGAAD_URL)) < urls.index(("POST", BASE + "/events/bulk"))
     # the SDK never touches Flexprice customers/subscriptions itself
     assert all(u in (JUGAAD_URL, BASE + "/events/bulk") for _, u in urls)
+    assert _bulk_after_successful_setup(fake, "ws_1")
 
     assert len(fake.events) == 2
     evt = fake.events[0]
@@ -129,7 +134,7 @@ def test_one_jugaad_call_per_workspace():
 
 def test_workspace_setup_is_cached_across_batches():
     fake = FakeFlexprice()
-    fwd = FlexpriceForwarder("key", BASE, JUGAAD, transport=fake, flush_interval=0.05)
+    fwd = FlexpriceForwarder("key", JUGAAD, transport=fake, flush_interval=0.05)
     fwd.enqueue("ws_1", "input_token", 1, "svc", "2026-12-16T00:00:00.000Z")
     for _ in range(100):
         if fake.events:
@@ -158,7 +163,7 @@ def test_only_ok_agent_token_metrics_are_forwarded():
     [
         {"flexprice_enabled": False},
         {"flexprice_api_key": None},
-        {"flexprice_base_url": None},
+        {"environment": None},
     ],
 )
 def test_disabled_or_missing_config_is_silent(kwargs):
@@ -187,8 +192,7 @@ def test_config_from_env(monkeypatch):
     fake = FakeFlexprice()
     monkeypatch.setenv("EKA_FLEXPRICE_ENABLED", "true")
     monkeypatch.setenv("EKA_FLEXPRICE_API_KEY", "key")
-    monkeypatch.setenv("EKA_FLEXPRICE_BASE_URL", BASE)
-    monkeypatch.setenv("EKA_JUGAAD_BASE_URL", JUGAAD)
+    monkeypatch.setenv("EKA_ENV", "dev")
     mp = MockProducer()
     client = EkaClient(service_name="svc", producer=mp, flexprice_transport=fake)
     client.record("ws_9", "agent", "input_token", quantity=3)
@@ -197,39 +201,118 @@ def test_config_from_env(monkeypatch):
     assert "ws_9" in fake.provisioned
 
 
-def test_without_jugaad_url_events_are_still_sent():
-    fake = FakeFlexprice()
-    client, _ = make_client(fake, jugaad_base_url=None)
-    client.record("ws_1", "agent", "input_token", quantity=1)
-    client.shutdown()
-    assert fake.jugaad_calls() == []
-    assert len(fake.events) == 1
+def _bulk_after_successful_setup(fake, ws):
+    """Every event for ws was sent after jugaad confirmed ws."""
+    setup_done = False
+    for kind, w in fake.log:
+        if w != ws:
+            continue
+        if kind == "setup_ok":
+            setup_done = True
+        elif not setup_done:
+            return False
+    return True
 
 
-def test_jugaad_failure_reports_error_but_still_ingests():
+def test_events_are_held_while_jugaad_fails_and_dropped_on_shutdown():
     fake = FakeFlexprice()
-    fake.fail[("POST", JUGAAD_URL)] = 404  # e.g. unknown business
+    fake.jugaad_status = 404  # e.g. unknown business
     errors = []
-    client, _ = make_client(fake, on_error=lambda e, c: errors.append((e, c)))
+    client, _ = make_client(fake, on_error=lambda e, c: errors.append((str(e), c)))
     client.record("ws_1", "agent", "input_token", quantity=1)
+    client.record("ws_1", "agent", "output_token", quantity=2)
     client.shutdown()
-    assert any(c and c.get("phase") == "flexprice_setup" for _, c in errors)
-    assert len(fake.events) == 1
+    assert fake.events == []  # nothing sent without a customer
+    assert any(c.get("phase") == "flexprice_setup" for _, c in errors)
+    dropped = [c for msg, c in errors if "not set up by shutdown" in msg]
+    assert dropped == [{"phase": "flexprice_setup", "workspace_id": "ws_1", "dropped": 2}]
 
 
-def test_failed_setup_is_retried_after_cooldown():
+def test_held_events_are_sent_once_jugaad_recovers():
     fake = FakeFlexprice()
-    fake.fail[("POST", JUGAAD_URL)] = 503
+    fake.jugaad_status = 503
     fwd = FlexpriceForwarder(
-        "key", BASE, JUGAAD, transport=fake, flush_interval=0.02, setup_retry_s=0.05,
+        "key", JUGAAD, transport=fake, flush_interval=0.02, setup_retry_s=0.05,
         on_error=lambda e, c: None,
     )
-    fwd.enqueue("ws_1", "input_token", 1, "svc", "2026-12-16T00:00:00.000Z")
+    fwd.enqueue("ws_1", "input_token", 5, "svc", "2026-12-16T00:00:00.000Z")
+    fwd.enqueue("ws_1", "output_token", 6, "svc", "2026-12-16T00:00:00.100Z")
     threading.Event().wait(0.2)
-    fwd.enqueue("ws_1", "input_token", 1, "svc", "2026-12-16T00:00:01.000Z")
+    assert fake.events == []  # still held
+    assert len(fake.jugaad_calls()) >= 2  # retried after the cool-down, without new events
+
+    fake.jugaad_status = 200
+    for _ in range(100):
+        if fake.events:
+            break
+        threading.Event().wait(0.02)
     fwd.shutdown()
-    assert len(fake.jugaad_calls()) == 2
-    assert "ws_1" in fake.provisioned
+    assert [e["properties"]["quantity"] for e in fake.events] == [5.0, 6.0]  # order kept
+    assert _bulk_after_successful_setup(fake, "ws_1")
+
+
+def test_one_failing_workspace_does_not_hold_back_others():
+    fake = FakeFlexprice()
+    real = fake.__call__
+
+    def transport(method, url, headers, body):
+        if url == JUGAAD_URL and json.loads(headers["jwt-payload"])["b-id"] == "ws_bad":
+            return 404, {"error": "unknown business"}
+        return real(method, url, headers, body)
+
+    client, _ = make_client(transport, on_error=lambda e, c: None)
+    client.record("ws_bad", "agent", "input_token", quantity=1)
+    client.record("ws_ok", "agent", "input_token", quantity=2)
+    client.shutdown()
+    assert [e["external_customer_id"] for e in fake.events] == ["ws_ok"]
+
+
+def test_held_events_are_capped_per_workspace():
+    fake = FakeFlexprice()
+    fake.jugaad_status = 503
+    errors = []
+    fwd = FlexpriceForwarder(
+        "key", JUGAAD, transport=fake, flush_interval=0.01,
+        setup_retry_s=60, max_pending_per_workspace=3,
+        on_error=lambda e, c: errors.append(str(e)),
+    )
+    for i in range(5):
+        fwd.enqueue("ws_1", "input_token", i, "svc", "2026-12-16T00:00:00.000Z")
+    threading.Event().wait(0.1)
+    fake.jugaad_status = 200  # recovers in time for the shutdown retry
+    fwd.shutdown()
+    assert sum("oldest dropped" in e for e in errors) == 2
+    assert [e["properties"]["quantity"] for e in fake.events] == [2.0, 3.0, 4.0]  # newest kept
+
+
+def test_prod_environment_calls_prod_jugaad():
+    calls = []
+
+    def transport(method, url, headers, body):
+        calls.append(url)
+        return (200, {}) if "jugaad" in url else (202, {})
+
+    client, _ = make_client(transport, environment="PROD")
+    client.record("ws_1", "agent", "input_token", quantity=1)
+    client.shutdown()
+    assert calls[0] == "https://jugaad.eka.care/onboarding/api/v1/flexprice/metering-customer/"
+
+
+def test_unknown_environment_disables_flexprice_and_reports():
+    fake = FakeFlexprice()
+    errors = []
+    client, mp = make_client(fake, environment="staging", on_error=lambda e, c: errors.append(str(e)))
+    client.record("ws_1", "agent", "input_token", quantity=1)
+    client.shutdown()
+    assert client._flexprice is None
+    assert fake.calls == []
+    assert len(mp.produced) == 1  # Kafka unaffected
+    assert any("EKA_ENV" in e for e in errors)
+
+
+def test_forwarder_requires_jugaad_url():
+    with pytest.raises(ValueError):
+        FlexpriceForwarder("key", "", transport=FakeFlexprice())
 
 
 def test_ingest_retries_on_5xx():
@@ -285,7 +368,7 @@ def test_queue_full_drops_and_reports():
 
     errors = []
     fwd = FlexpriceForwarder(
-        "key", BASE, JUGAAD, transport=blocked, max_queue=2,
+        "key", JUGAAD, transport=blocked, max_queue=2,
         on_error=lambda e, c: errors.append(str(e)), flush_interval=0.01,
     )
     for _ in range(20):

@@ -37,13 +37,22 @@ metering and entitlement alerts only, not for billing.
 in-memory queue and returns. A background thread:
 
 1. on the first event for a workspace, calls jugaad
-   `POST {EKA_JUGAAD_BASE_URL}/onboarding/api/v1/flexprice/metering-customer/`
+   `POST {jugaad}/onboarding/api/v1/flexprice/metering-customer/`, where jugaad
+   is `https://jugaad.eka.care` for `EKA_ENV=prod` and
+   `https://jugaad.dev.eka.care` for `EKA_ENV=dev`,
    with header `jwt-payload: {"b-id": "<workspace_id>"}`. Jugaad creates the
    Flexprice customer (`external_id` = `name` = `workspace_id`) and its
    subscription to the agent-metering plan. This call is idempotent. Jugaad
    owns the plan id, so services using the SDK don't need it. A workspace is
-   called for once per process; a failed call is retried after 60 s.
-2. sends events in batches (up to 100, or every 1 s) to `POST /events/bulk`
+   called for once per process.
+2. holds a workspace's events until jugaad answers 200. Flexprice does not
+   count usage that arrives before the customer and subscription exist, so
+   nothing is sent before that. While jugaad fails the call is retried every
+   60 s; up to 5 000 events per workspace are held, and past that the oldest
+   are dropped and reported. On `shutdown()` setup is tried once more, and
+   events still held are dropped and reported. Other workspaces are not
+   affected.
+3. sends events in batches (up to 100, or every 1 s) to `POST /events/bulk`
    as event `agent_usage` with properties `metric_type`, `quantity` and
    `service_name`. It retries up to 3 times on 429/5xx.
 
@@ -55,15 +64,17 @@ set to `flexprice_setup`, `flexprice_ingest`, etc. If the queue is full
 | ------------------------ | ------- | ------------------------------------------- |
 | `EKA_FLEXPRICE_ENABLED`  | unset   | `true`/`1` to turn on                       |
 | `EKA_FLEXPRICE_API_KEY`  | unset   | Flexprice environment API key               |
-| `EKA_FLEXPRICE_BASE_URL` | unset   | e.g. `https://api.cloud.flexprice.io/v1`    |
-| `EKA_JUGAAD_BASE_URL`    | unset   | e.g. `https://jugaad.dev.eka.care` (internal) |
+| `EKA_ENV`                | unset   | `prod` or `dev`: picks which jugaad to call  |
 
-Flexprice is active only when `ENABLED` is true **and** both the key and the
-base URL are set. Without `EKA_JUGAAD_BASE_URL`, events are still sent but
-no customer or subscription is set up. With any of them missing the SDK runs Kafka-only, silently,
+Flexprice is active only when `ENABLED` is true, the key is set and
+`EKA_ENV` is `prod` or `dev`. The Flexprice URL
+(`https://api.cloud.flexprice.io/v1`) is fixed in the SDK; the key decides
+the Flexprice environment. Any other `EKA_ENV` value is reported through
+`on_error` and keeps Flexprice off. With any of them missing the SDK runs
+Kafka-only, silently,
 so upgrading without setting them changes nothing. The same settings are
 available as constructor args (`flexprice_enabled`, `flexprice_api_key`,
-`flexprice_base_url`, `jugaad_base_url`).
+`environment`).
 
 Flexprice objects (sandbox `EkaTest`): plan `AGENT_METERING`, five metered
 features and meters on `agent_usage`, and five daily-reset soft-limit

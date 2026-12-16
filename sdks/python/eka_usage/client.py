@@ -19,11 +19,11 @@ from .constants import (
     ENV_KAFKA_LINGER_MS,
     ENV_KAFKA_RETRIES,
     ENV_FLEXPRICE_API_KEY,
-    ENV_FLEXPRICE_BASE_URL,
     ENV_FLEXPRICE_ENABLED,
-    ENV_JUGAAD_BASE_URL,
+    ENV_EKA_ENV,
     FLEXPRICE_METRIC_TYPES,
     FLEXPRICE_PRODUCT,
+    JUGAAD_BASE_URLS,
     SDK_LANGUAGE,
     SDK_VERSION,
     USAGE_TOPIC,
@@ -71,8 +71,7 @@ class EkaClient:
         producer: Any = None,
         flexprice_enabled: Optional[bool] = None,
         flexprice_api_key: Optional[str] = None,
-        flexprice_base_url: Optional[str] = None,
-        jugaad_base_url: Optional[str] = None,
+        environment: Optional[str] = None,
         flexprice_transport: Optional[Transport] = None,
     ) -> None:
         if not service_name:
@@ -105,8 +104,7 @@ class EkaClient:
         self._flexprice = self._init_flexprice(
             flexprice_enabled,
             flexprice_api_key,
-            flexprice_base_url,
-            jugaad_base_url,
+            environment,
             flexprice_transport,
         )
 
@@ -157,27 +155,45 @@ class EkaClient:
         self,
         enabled: Optional[bool],
         api_key: Optional[str],
-        base_url: Optional[str],
-        jugaad_base_url: Optional[str],
+        environment: Optional[str],
         transport: Optional[Transport],
     ) -> Optional[FlexpriceForwarder]:
         """Build the Flexprice forwarder, or return None when it is not configured.
 
-        Flexprice is opt-in: it runs only when enabled is true and both the API key
-        and the base URL are set. Missing config never raises; the SDK keeps
+        Flexprice is opt-in: it runs only when enabled is true, the API key is
+        set and the environment is "prod" or "dev". The Flexprice URL is fixed
+        in the SDK.
+        The environment picks the jugaad that sets up the workspace's customer
+        (events are only sent once it has). Missing config never raises; the SDK keeps
         working Kafka-only.
         """
         if enabled is None:
             enabled = _env_bool(ENV_FLEXPRICE_ENABLED)
         api_key = api_key or os.environ.get(ENV_FLEXPRICE_API_KEY) or None
-        base_url = base_url or os.environ.get(ENV_FLEXPRICE_BASE_URL) or None
-        jugaad_base_url = jugaad_base_url or os.environ.get(ENV_JUGAAD_BASE_URL) or None
-        if not enabled or not api_key or not base_url:
+        environment = (environment or os.environ.get(ENV_EKA_ENV) or "").strip().lower()
+        if not enabled:
+            return None
+        if not api_key or not environment:
+            if self.debug:
+                print(
+                    "[eka-usage-sdk] flexprice enabled but not started: needs "
+                    f"{ENV_FLEXPRICE_API_KEY} and {ENV_EKA_ENV}"
+                )
+            return None
+        jugaad_base_url = JUGAAD_BASE_URLS.get(environment)
+        if jugaad_base_url is None:
+            # a typo here must not silently send dev usage to prod or vice versa
+            self._handle_error(
+                ValueError(
+                    f"{ENV_EKA_ENV}={environment!r} is not one of {sorted(JUGAAD_BASE_URLS)}; "
+                    "flexprice disabled"
+                ),
+                {"phase": "flexprice_init"},
+            )
             return None
         try:
             return FlexpriceForwarder(
                 api_key=api_key,
-                base_url=base_url,
                 jugaad_base_url=jugaad_base_url,
                 on_error=self.on_error,
                 debug=self.debug,

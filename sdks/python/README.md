@@ -35,10 +35,11 @@ Flexprice from a background thread when these are set:
 | ------------------------ | ----------------------------------------- |
 | `EKA_FLEXPRICE_ENABLED`  | `true` to turn on                         |
 | `EKA_FLEXPRICE_API_KEY`  | Flexprice API key                         |
-| `EKA_FLEXPRICE_BASE_URL` | e.g. `https://api.cloud.flexprice.io/v1`  |
-| `EKA_JUGAAD_BASE_URL`    | e.g. `https://jugaad.dev.eka.care`; jugaad creates the Flexprice customer and subscription |
+| `EKA_ENV`                | `prod` or `dev`; picks jugaad (`jugaad.eka.care` / `jugaad.dev.eka.care`), which creates the Flexprice customer and subscription |
 
-All are optional; with any of the first three missing the SDK stays Kafka-only.
+All are optional; with any of them missing the SDK stays Kafka-only. A
+workspace's events are only sent after jugaad has set up its customer and
+subscription.
 See `docs/metric-types.md` for details.
 
 ## Usage

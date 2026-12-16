@@ -45,11 +45,19 @@ STATUSES = ("ok", "error")
 
 # ---------------------------------------------------------------- Flexprice
 # Agent token usage is mirrored to Flexprice (metering only) when configured.
-# All four env vars are optional; missing values simply disable the feature.
+# All three env vars are optional; missing values simply disable the feature.
 ENV_FLEXPRICE_ENABLED = "EKA_FLEXPRICE_ENABLED"
 ENV_FLEXPRICE_API_KEY = "EKA_FLEXPRICE_API_KEY"
-ENV_FLEXPRICE_BASE_URL = "EKA_FLEXPRICE_BASE_URL"
-ENV_JUGAAD_BASE_URL = "EKA_JUGAAD_BASE_URL"
+ENV_EKA_ENV = "EKA_ENV"  # "prod" or "dev": picks the jugaad that sets up customers
+
+# The API key decides the Flexprice environment; the host is the same for all.
+FLEXPRICE_BASE_URL = "https://api.cloud.flexprice.io/v1"
+
+# jugaad, per environment (internal calls only)
+JUGAAD_BASE_URLS = {
+    "prod": "https://jugaad.eka.care",
+    "dev": "https://jugaad.dev.eka.care",
+}
 
 FLEXPRICE_PRODUCT = "agent"
 FLEXPRICE_METRIC_TYPES = (
@@ -60,6 +68,8 @@ FLEXPRICE_METRIC_TYPES = (
     "cache_read_token",
 )
 FLEXPRICE_EVENT_NAME = "agent_usage"
+# events held per workspace while jugaad has not confirmed its customer yet
+FLEXPRICE_MAX_PENDING_PER_WORKSPACE = 5000
 JUGAAD_METERING_CUSTOMER_PATH = "/onboarding/api/v1/flexprice/metering-customer/"
 
 FLEXPRICE_FLUSH_INTERVAL_S = 1.0
