@@ -25,6 +25,22 @@ Kafka connection and tuning come from environment variables:
 
 `EKA_KAFKA_BROKERS` is required unless you pass `kafka_brokers=` to the constructor.
 
+### Flexprice (optional)
+
+Agent token metrics (`input_token`, `output_token`, `cache_write_5m_token`,
+`cache_write_1h_token`, `cache_read_token`, `status="ok"`) are also sent to
+Flexprice from a background thread when these are set:
+
+| Env var                  | Notes                                     |
+| ------------------------ | ----------------------------------------- |
+| `EKA_FLEXPRICE_ENABLED`  | `true` to turn on                         |
+| `EKA_FLEXPRICE_API_KEY`  | Flexprice API key                         |
+| `EKA_FLEXPRICE_BASE_URL` | e.g. `https://api.cloud.flexprice.io/v1`  |
+| `EKA_JUGAAD_BASE_URL`    | e.g. `https://jugaad.dev.eka.care`; jugaad creates the Flexprice customer and subscription |
+
+All are optional; with any of the first three missing the SDK stays Kafka-only.
+See `docs/metric-types.md` for details.
+
 ## Usage
 
 ```python

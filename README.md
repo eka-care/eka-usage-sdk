@@ -77,7 +77,7 @@ omit `idp`/`c_id`, so they emit `is_billable=0` and `c_id=""`.
 |-------------|---------------------------------------------------------------------------------------------------|
 | `ekascribe` | `transcription_minute`, `transcription_session`                                                   |
 | `mr_ai`     | `mr_record_upload`, `mr_page_processed`                                                           |
-| `agent`     | `chat_session`, `tool_call`, `input_token`, `output_token`, `message`                             |
+| `agent`     | `chat_session`, `tool_call`, `input_token`, `output_token`, `message`, `cache_write_5m_token`, `cache_write_1h_token`, `cache_read_token` |
 | `api`       | `api_call`, `api_error`                                                                           |
 | `webhooks`  | `webhook_push`, `webhook_delivery_failed`                                                         |
 | `emr_tools` | `tool_call`                                                                                       |

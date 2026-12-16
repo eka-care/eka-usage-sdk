@@ -11,7 +11,7 @@ Adding a product or metric type requires a change in all three SDKs
 |-------------|---------------------------------------------------------------------------|
 | `ekascribe` | `transcription_minute`, `transcription_session`                           |
 | `mr_ai`     | `mr_record_upload`, `mr_page_processed`                                   |
-| `agent`     | `chat_session`, `tool_call`, `input_token`, `output_token`, `message`     |
+| `agent`     | `chat_session`, `tool_call`, `input_token`, `output_token`, `message`, `cache_write_5m_token`, `cache_write_1h_token`, `cache_read_token` |
 | `api`       | `api_call`, `api_error`                                                   |
 | `webhooks`  | `webhook_push`, `webhook_delivery_failed`                                 |
 | `emr_tools` | `tool_call`                                                              |
@@ -22,6 +22,53 @@ Adding a product or metric type requires a change in all three SDKs
 There is no dedicated error metric type. A failed tool call (or any failed
 outcome) is recorded as its normal metric type with `status="error"` — the
 error is picked up from `status`, not from a separate `*_error` metric.
+
+## Flexprice metering (Python SDK only, opt-in)
+
+Agent token usage is also sent to [Flexprice](https://flexprice.io), alongside
+Kafka rather than instead of it. This is exploratory: Flexprice is used for
+metering and entitlement alerts only, not for billing.
+
+**What is sent:** `product="agent"`, `status="ok"` (any `idp`), and
+`metric_type` one of `input_token`, `output_token`, `cache_write_5m_token`,
+`cache_write_1h_token`, `cache_read_token`. All other events stay on Kafka only.
+
+**How:** `record()` writes to Kafka as before, then puts a copy on an
+in-memory queue and returns. A background thread:
+
+1. on the first event for a workspace, calls jugaad
+   `POST {EKA_JUGAAD_BASE_URL}/onboarding/api/v1/flexprice/metering-customer/`
+   with header `jwt-payload: {"b-id": "<workspace_id>"}`. Jugaad creates the
+   Flexprice customer (`external_id` = `name` = `workspace_id`) and its
+   subscription to the agent-metering plan. This call is idempotent. Jugaad
+   owns the plan id, so services using the SDK don't need it. A workspace is
+   called for once per process; a failed call is retried after 60 s.
+2. sends events in batches (up to 100, or every 1 s) to `POST /events/bulk`
+   as event `agent_usage` with properties `metric_type`, `quantity` and
+   `service_name`. It retries up to 3 times on 429/5xx.
+
+Failures never reach the caller. They go to `on_error`, with `ctx["phase"]`
+set to `flexprice_setup`, `flexprice_ingest`, etc. If the queue is full
+(10 000 events), new events are dropped and reported.
+
+| Env var                  | Default | Notes                                       |
+| ------------------------ | ------- | ------------------------------------------- |
+| `EKA_FLEXPRICE_ENABLED`  | unset   | `true`/`1` to turn on                       |
+| `EKA_FLEXPRICE_API_KEY`  | unset   | Flexprice environment API key               |
+| `EKA_FLEXPRICE_BASE_URL` | unset   | e.g. `https://api.cloud.flexprice.io/v1`    |
+| `EKA_JUGAAD_BASE_URL`    | unset   | e.g. `https://jugaad.dev.eka.care` (internal) |
+
+Flexprice is active only when `ENABLED` is true **and** both the key and the
+base URL are set. Without `EKA_JUGAAD_BASE_URL`, events are still sent but
+no customer or subscription is set up. With any of them missing the SDK runs Kafka-only, silently,
+so upgrading without setting them changes nothing. The same settings are
+available as constructor args (`flexprice_enabled`, `flexprice_api_key`,
+`flexprice_base_url`, `jugaad_base_url`).
+
+Flexprice objects (sandbox `EkaTest`): plan `AGENT_METERING`, five metered
+features and meters on `agent_usage`, and five daily-reset soft-limit
+entitlements: input 10K, output 100K, each cache metric 5K. See
+`infra/flexprice_setup.py`.
 
 ## Statuses
 

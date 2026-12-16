@@ -1,4 +1,4 @@
-SDK_VERSION = "0.2.0"
+SDK_VERSION = "0.3.0"
 SDK_LANGUAGE = "python"
 
 USAGE_TOPIC = "eka.usage.events"
@@ -22,7 +22,16 @@ PRODUCTS = ("ekascribe", "mr_ai", "agent", "api", "webhooks", "emr_tools", "clin
 METRIC_TYPES = {
     "ekascribe": ("transcription_minute", "transcription_session"),
     "mr_ai": ("mr_record_upload", "mr_page_processed"),
-    "agent": ("chat_session", "tool_call", "input_token", "output_token", "message"),
+    "agent": (
+        "chat_session",
+        "tool_call",
+        "input_token",
+        "output_token",
+        "message",
+        "cache_write_5m_token",
+        "cache_write_1h_token",
+        "cache_read_token",
+    ),
     "api": ("api_call", "api_error"),
     "webhooks": ("webhook_push", "webhook_delivery_failed"),
     "emr_tools": ("tool_call",),
@@ -33,3 +42,28 @@ METRIC_TYPES = {
 }
 
 STATUSES = ("ok", "error")
+
+# ---------------------------------------------------------------- Flexprice
+# Agent token usage is mirrored to Flexprice (metering only) when configured.
+# All four env vars are optional; missing values simply disable the feature.
+ENV_FLEXPRICE_ENABLED = "EKA_FLEXPRICE_ENABLED"
+ENV_FLEXPRICE_API_KEY = "EKA_FLEXPRICE_API_KEY"
+ENV_FLEXPRICE_BASE_URL = "EKA_FLEXPRICE_BASE_URL"
+ENV_JUGAAD_BASE_URL = "EKA_JUGAAD_BASE_URL"
+
+FLEXPRICE_PRODUCT = "agent"
+FLEXPRICE_METRIC_TYPES = (
+    "input_token",
+    "output_token",
+    "cache_write_5m_token",
+    "cache_write_1h_token",
+    "cache_read_token",
+)
+FLEXPRICE_EVENT_NAME = "agent_usage"
+JUGAAD_METERING_CUSTOMER_PATH = "/onboarding/api/v1/flexprice/metering-customer/"
+
+FLEXPRICE_FLUSH_INTERVAL_S = 1.0
+FLEXPRICE_BATCH_SIZE = 100
+FLEXPRICE_MAX_QUEUE = 10000
+FLEXPRICE_HTTP_TIMEOUT_S = 5.0
+FLEXPRICE_SETUP_RETRY_S = 60.0

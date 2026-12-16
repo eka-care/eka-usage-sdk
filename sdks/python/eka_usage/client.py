@@ -18,10 +18,17 @@ from .constants import (
     ENV_KAFKA_COMPRESSION_TYPE,
     ENV_KAFKA_LINGER_MS,
     ENV_KAFKA_RETRIES,
+    ENV_FLEXPRICE_API_KEY,
+    ENV_FLEXPRICE_BASE_URL,
+    ENV_FLEXPRICE_ENABLED,
+    ENV_JUGAAD_BASE_URL,
+    FLEXPRICE_METRIC_TYPES,
+    FLEXPRICE_PRODUCT,
     SDK_LANGUAGE,
     SDK_VERSION,
     USAGE_TOPIC,
 )
+from .flexprice import FlexpriceForwarder, Transport
 from .validation import ValidationError, validate_usage
 
 
@@ -32,6 +39,13 @@ def _utc_now_iso() -> str:
 def _env_int(name: str, default: int) -> int:
     v = os.environ.get(name)
     return int(v) if v else default
+
+
+def _env_bool(name: str) -> Optional[bool]:
+    v = os.environ.get(name)
+    if v is None or v.strip() == "":
+        return None
+    return v.strip().lower() in ("1", "true", "yes", "on")
 
 
 def _kafka_config_from_env(service_name: str) -> Dict[str, Any]:
@@ -55,6 +69,11 @@ class EkaClient:
         on_error: Optional[Callable[[Exception, Optional[Dict[str, Any]]], None]] = None,
         debug: bool = False,
         producer: Any = None,
+        flexprice_enabled: Optional[bool] = None,
+        flexprice_api_key: Optional[str] = None,
+        flexprice_base_url: Optional[str] = None,
+        jugaad_base_url: Optional[str] = None,
+        flexprice_transport: Optional[Transport] = None,
     ) -> None:
         if not service_name:
             raise ValueError("service_name required")
@@ -82,6 +101,14 @@ class EkaClient:
             if kafka_config:
                 cfg.update(kafka_config)
             self._producer = Producer(cfg)
+
+        self._flexprice = self._init_flexprice(
+            flexprice_enabled,
+            flexprice_api_key,
+            flexprice_base_url,
+            jugaad_base_url,
+            flexprice_transport,
+        )
 
         self._poll_thread = threading.Thread(
             target=self._poll_loop, name="eka-usage-sdk-poll", daemon=True
@@ -122,8 +149,64 @@ class EkaClient:
                 "ts": _utc_now_iso(),
             }
             self._produce(USAGE_TOPIC, workspace_id, event)
+            self._forward_to_flexprice(workspace_id, product, metric_type, quantity, status, event["ts"])
         except Exception as e:
             self._handle_error(e, {"workspace_id": workspace_id, "product": product, "metric_type": metric_type})
+
+    def _init_flexprice(
+        self,
+        enabled: Optional[bool],
+        api_key: Optional[str],
+        base_url: Optional[str],
+        jugaad_base_url: Optional[str],
+        transport: Optional[Transport],
+    ) -> Optional[FlexpriceForwarder]:
+        """Build the Flexprice forwarder, or return None when it is not configured.
+
+        Flexprice is opt-in: it runs only when enabled is true and both the API key
+        and the base URL are set. Missing config never raises; the SDK keeps
+        working Kafka-only.
+        """
+        if enabled is None:
+            enabled = _env_bool(ENV_FLEXPRICE_ENABLED)
+        api_key = api_key or os.environ.get(ENV_FLEXPRICE_API_KEY) or None
+        base_url = base_url or os.environ.get(ENV_FLEXPRICE_BASE_URL) or None
+        jugaad_base_url = jugaad_base_url or os.environ.get(ENV_JUGAAD_BASE_URL) or None
+        if not enabled or not api_key or not base_url:
+            return None
+        try:
+            return FlexpriceForwarder(
+                api_key=api_key,
+                base_url=base_url,
+                jugaad_base_url=jugaad_base_url,
+                on_error=self.on_error,
+                debug=self.debug,
+                transport=transport,
+            )
+        except Exception as e:
+            self._handle_error(e, {"phase": "flexprice_init"})
+            return None
+
+    def _forward_to_flexprice(
+        self,
+        workspace_id: str,
+        product: str,
+        metric_type: str,
+        quantity: float,
+        status: str,
+        ts: str,
+    ) -> None:
+        if (
+            self._flexprice is None
+            or status != "ok"
+            or product != FLEXPRICE_PRODUCT
+            or metric_type not in FLEXPRICE_METRIC_TYPES
+        ):
+            return
+        try:
+            self._flexprice.enqueue(workspace_id, metric_type, quantity, self.service_name, ts)
+        except Exception as e:
+            self._handle_error(e, {"phase": "flexprice_enqueue", "workspace_id": workspace_id})
 
     def _produce(self, topic: str, partition_key: str, event: Dict[str, Any]) -> None:
         payload = json.dumps(event, separators=(",", ":")).encode("utf-8")
@@ -173,6 +256,11 @@ class EkaClient:
             self._producer.flush(timeout)
         except Exception as e:
             self._handle_error(e, {"phase": "shutdown_flush"})
+        if self._flexprice is not None:
+            try:
+                self._flexprice.shutdown(timeout)
+            except Exception as e:
+                self._handle_error(e, {"phase": "shutdown_flexprice"})
 
     def __enter__(self) -> "EkaClient":
         return self
