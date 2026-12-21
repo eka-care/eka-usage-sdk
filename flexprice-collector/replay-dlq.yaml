@@ -2,7 +2,7 @@
 # sends each stored event to Flexprice again with its original event_id, so
 # events Flexprice already has are de-duplicated. Fix the cause first (key,
 # event format, customer), then run, for example from a pod in eka-prod:
-#   /app/bento-flexprice -c /replay-dlq.yaml
+#   /entrypoint.sh -c /replay-dlq.yaml
 # and stop it when the consumer group's lag is 0. Events that still fail stay
 # in the topic: nothing is committed for them, so stop and fix again.
 input:

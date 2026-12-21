@@ -57,9 +57,17 @@ under `extraenv`:
 - `FLEXPRICE_RETRY_FOR`
 - `LOG_LEVEL`
 
-The Flexprice API key is in AWS Secrets Manager at `prod/flexprice-collector/all`.
-Store it as **plaintext**: the key itself, not JSON. The chart puts the whole
-secret value into the `FLEXPRICE_API_KEY` env var.
+The Flexprice API key is in AWS Secrets Manager at `prod/flexprice-collector/all`,
+stored as JSON like the other apps' secrets:
+
+```json
+{"FLEXPRICE_API_KEY": "<PreProduction Flexprice API key>"}
+```
+
+The chart puts the whole secret value into the `FLEXPRICE_SECRETS` env var.
+`entrypoint.sh` reads `FLEXPRICE_API_KEY` out of it and then starts Bento; it
+stops with an error if the field is missing. A secret change reaches the pods
+within 10 minutes (ExternalSecret refresh), and is used after they restart.
 
 ## Dead-letter queue
 
@@ -91,7 +99,8 @@ within 7 days. Set an alert on the topic having messages.
 
 1. Fix the cause: the key, the event format, or a missing customer.
 2. Run `replay-dlq.yaml`. It is in the same image, at `/replay-dlq.yaml`:
-   `/app/bento-flexprice -c /replay-dlq.yaml`, with the same env vars.
+   `kubectl -n eka-prod exec -it deploy/flexprice-collector -- /entrypoint.sh -c /replay-dlq.yaml`.
+   Go through `/entrypoint.sh`, not `/app/bento-flexprice`: the entrypoint reads the API key out of the secret.
 3. Stop it when consumer group `flexprice-collector-dlq-replay` has lag 0.
 
 Events keep their original `event_id`, so events Flexprice already has are

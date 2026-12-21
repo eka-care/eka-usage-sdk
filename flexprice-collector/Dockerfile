@@ -8,6 +8,9 @@ FROM ghcr.io/flexprice/bento-collector:${COLLECTOR_TAG}
 
 COPY flexprice-collector/collector.yaml /bento.yaml
 COPY flexprice-collector/replay-dlq.yaml /replay-dlq.yaml
+# Reads FLEXPRICE_API_KEY out of the JSON secret, then runs Bento with the CMD args.
+COPY --chmod=755 flexprice-collector/entrypoint.sh /entrypoint.sh
 
 EXPOSE 4195
+ENTRYPOINT ["/entrypoint.sh"]
 CMD ["-c", "/bento.yaml"]

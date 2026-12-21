@@ -13,7 +13,8 @@
 #   KAFKA_BROKERS                   comma-separated broker list (required)
 #   KAFKA_TOPIC                     default eka.usage.events
 #   KAFKA_CONSUMER_GROUP            default flexprice-collector
-#   FLEXPRICE_API_KEY               Flexprice environment API key (required, secret)
+#   FLEXPRICE_API_KEY               Flexprice environment API key (required). In prod it is set
+#                                   by entrypoint.sh from the JSON secret in FLEXPRICE_SECRETS
 #   FLEXPRICE_API_HOST              default api.cloud.flexprice.io (no scheme)
 #   FLEXPRICE_ALLOWED_BUSINESS_IDS  unset or "*" = every business; a comma list = only those
 #                                   workspace_ids; set but empty = nothing is sent
