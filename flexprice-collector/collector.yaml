@@ -1,0 +1,151 @@
+# Flexprice collector (Bento) — reads eka.usage.events and sends token usage to
+# Flexprice, as the metered features of the Free and Pro plans:
+#
+#   product / metric_type                 Flexprice event_name               tokens
+#   mr_ai   / mr_page_processed           medical_document_parsing.used      metadata total_input_tokens + total_output_tokens
+#   agent   / input_token, output_token   ask_ai.used                        quantity
+#
+# Each Flexprice meter is SUM of the `tokens` property. Scribe (scribe.used) and
+# Doc Assist (doc_assist.used) aren't sent yet: their producers don't report tokens.
+#
+# Everything environment-specific comes from env vars (set in prod-argocd values
+# or the prod/flexprice-collector/all secret):
+#   KAFKA_BROKERS                   comma-separated broker list (required)
+#   KAFKA_TOPIC                     default eka.usage.events
+#   KAFKA_CONSUMER_GROUP            default flexprice-collector
+#   FLEXPRICE_API_KEY               Flexprice environment API key (required, secret)
+#   FLEXPRICE_API_HOST              default api.cloud.flexprice.io (no scheme)
+#   FLEXPRICE_ALLOWED_BUSINESS_IDS  unset or "*" = every business; a comma list = only those
+#                                   workspace_ids; set but empty = nothing is sent
+#   FLEXPRICE_DLQ_TOPIC             default eka.usage.events.flexprice.dlq
+#   FLEXPRICE_RETRY_FOR             default 5m: how long to retry Flexprice before the DLQ
+#   LOG_LEVEL                       default INFO; DEBUG logs every forwarded event
+
+input:
+  kafka:
+    addresses: [ "${KAFKA_BROKERS}" ]
+    topics: [ "${KAFKA_TOPIC:eka.usage.events}" ]
+    consumer_group: "${KAFKA_CONSUMER_GROUP:flexprice-collector}"
+    client_id: flexprice-collector
+    # A new consumer group starts at the newest offset: usage from before the
+    # first deploy is not replayed. Committed offsets are used after that.
+    start_from_oldest: false
+    commit_period: 1s
+
+pipeline:
+  processors:
+    - mapping: |
+        # product:metric_type -> Flexprice event_name. Add a line here to send a
+        # new kind of usage; its feature (meter on `tokens`) must exist in Flexprice first.
+        let event_names = {
+          "mr_ai:mr_page_processed": "medical_document_parsing.used",
+          "agent:input_token": "ask_ai.used",
+          "agent:output_token": "ask_ai.used"
+        }
+        let allowed_businesses = env("FLEXPRICE_ALLOWED_BUSINESS_IDS").or("*").split(",").map_each(b -> b.trim()).filter(b -> b != "")
+
+        let product = this.product.or("").string()
+        let metric_type = this.metric_type.or("").string()
+        let event_name = $event_names.get($product + ":" + $metric_type).or("")
+        let ws = this.workspace_id.or("").string()
+        let business_ok = $ws != "" && ($allowed_businesses.contains("*") || $allowed_businesses.contains($ws))
+
+        # metadata is a JSON string from the SDKs; accept an object too.
+        let md = if this.metadata.type() == "string" { this.metadata.parse_json().catch({}) } else { this.metadata.or({}) }
+        let md = if $md.type() == "object" { $md } else { {} }
+        let input_tokens = $md.total_input_tokens.or(0).number().catch(0)
+        let output_tokens = $md.total_output_tokens.or(0).number().catch(0)
+
+        let tokens = if $product == "mr_ai" {
+          $input_tokens + $output_tokens
+        } else {
+          this.quantity.or(0).number().catch(0)
+        }
+
+        # Free/Pro tokens count all successful usage, so is_billable (api-key
+        # callers only) is not used as a filter here.
+        root = if this.status.or("") == "ok" && $event_name != "" && $business_ok && $tokens > 0 {
+          {
+            # topic-partition-offset: the same Kafka message always gets the same
+            # id, so a re-read after a restart is de-duplicated by Flexprice.
+            "event_id": "%s-%v-%v".format(meta("kafka_topic"), meta("kafka_partition"), meta("kafka_offset")),
+            "event_name": $event_name,
+            "external_customer_id": $ws,
+            "timestamp": this.ts.or(now().format_timestamp("2006-01-02T15:04:05Z07:00")),
+            "source": "flexprice-collector",
+            "properties": if $product == "mr_ai" {
+              {
+                "tokens": $tokens,
+                "input_tokens": $input_tokens,
+                "output_tokens": $output_tokens,
+                "task": $md.task.or("").string(),
+                "document_id": $md.document_id.or("").string(),
+                "metric_type": $metric_type,
+                "service_name": this.service_name.or("").string()
+              }
+            } else {
+              {
+                "tokens": $tokens,
+                "token_type": $metric_type.trim_suffix("_token"),
+                "metric_type": $metric_type,
+                "service_name": this.service_name.or("").string()
+              }
+            }
+          }
+        } else {
+          deleted()
+        }
+    - log:
+        level: DEBUG
+        message: 'forwarding ${! json("event_id") } ${! json("event_name") } customer=${! json("external_customer_id") } tokens=${! json("properties.tokens") }'
+
+output:
+  # 1) Send to Flexprice, retrying for up to FLEXPRICE_RETRY_FOR (default 5m).
+  # 2) If it still fails (a 400 Flexprice will never accept, a bad API key, a
+  #    long outage), write the events to the DLQ topic with the error, so one
+  #    bad batch can't block metering. DLQ records are already Flexprice events
+  #    with their original event_id: replaying them (replay-dlq.yaml) is safe,
+  #    because Flexprice de-duplicates on event_id.
+  # If the DLQ write fails too, Bento keeps retrying it and nothing is committed,
+  # so the Kafka offset is never moved past an event that wasn't stored somewhere.
+  fallback:
+    - retry:
+        max_retries: 0   # 0 = no count limit; max_elapsed_time bounds it
+        backoff:
+          initial_interval: 1s
+          max_interval: 30s
+          max_elapsed_time: "${FLEXPRICE_RETRY_FOR:5m}"
+        output:
+          flexprice:
+            api_host: "${FLEXPRICE_API_HOST:api.cloud.flexprice.io}"
+            api_key: "${FLEXPRICE_API_KEY}"
+            scheme: "${FLEXPRICE_SCHEME:https}"
+            batching:
+              count: 100
+              period: 2s
+            max_in_flight: 10
+    - kafka:
+        addresses: [ "${KAFKA_BROKERS}" ]
+        topic: "${FLEXPRICE_DLQ_TOPIC:eka.usage.events.flexprice.dlq}"
+        client_id: flexprice-collector-dlq
+        key: '${! json("event_id") }'
+        max_in_flight: 1
+      processors:
+        - mapping: |
+            root.event = this
+            root.error = @fallback_error.or("unknown")
+            root.failed_at = now()
+        - log:
+            level: ERROR
+            message: 'sent to DLQ ${! json("event.event_id") } customer=${! json("event.external_customer_id") }: ${! json("error") }'
+
+http:
+  address: 0.0.0.0:4195
+
+metrics:
+  prometheus: {}
+
+logger:
+  level: "${LOG_LEVEL:INFO}"
+  format: logfmt
+  add_timestamp: true

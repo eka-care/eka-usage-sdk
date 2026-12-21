@@ -1,0 +1,32 @@
+# One-off replay of the Flexprice DLQ: reads eka.usage.events.flexprice.dlq and
+# sends each stored event to Flexprice again with its original event_id, so
+# events Flexprice already has are de-duplicated. Fix the cause first (key,
+# event format, customer), then run, for example from a pod in eka-prod:
+#   /app/bento-flexprice -c /replay-dlq.yaml
+# and stop it when the consumer group's lag is 0. Events that still fail stay
+# in the topic: nothing is committed for them, so stop and fix again.
+input:
+  kafka:
+    addresses: [ "${KAFKA_BROKERS}" ]
+    topics: [ "${FLEXPRICE_DLQ_TOPIC:eka.usage.events.flexprice.dlq}" ]
+    consumer_group: "${FLEXPRICE_DLQ_REPLAY_GROUP:flexprice-collector-dlq-replay}"
+    start_from_oldest: true
+    commit_period: 1s
+
+pipeline:
+  processors:
+    - mapping: root = this.event
+
+output:
+  flexprice:
+    api_host: "${FLEXPRICE_API_HOST:api.cloud.flexprice.io}"
+    api_key: "${FLEXPRICE_API_KEY}"
+    scheme: https
+    batching:
+      count: 100
+      period: 2s
+
+logger:
+  level: INFO
+  format: logfmt
+  add_timestamp: true

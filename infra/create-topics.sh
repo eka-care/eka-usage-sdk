@@ -32,5 +32,7 @@ THIRTY_DAYS_MS=$((30 * 24 * 60 * 60 * 1000))
 
 create_topic "eka.usage.events"     10 "$SEVEN_DAYS_MS"
 create_topic "eka.usage.events.dlq"  3 "$THIRTY_DAYS_MS"
+# Events the flexprice-collector could not deliver to Flexprice (see flexprice-collector/).
+create_topic "eka.usage.events.flexprice.dlq" 1 "$SEVEN_DAYS_MS"
 
 echo ">> done"
