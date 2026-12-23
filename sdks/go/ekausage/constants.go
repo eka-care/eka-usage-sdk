@@ -24,7 +24,7 @@ const (
 var Products = []string{"ekascribe", "mr_ai", "agent", "api", "webhooks", "emr_tools", "clinical_tools", "comms", "abdm"}
 
 var MetricTypes = map[string][]string{
-	"ekascribe": {"transcription_minute", "transcription_session"},
+	"ekascribe": {"transcription_minute", "transcription_session", "input_token", "output_token"},
 	"mr_ai":     {"mr_record_upload", "mr_page_processed"},
 	"agent":     {"chat_session", "tool_call", "input_token", "output_token", "message"},
 	"api":       {"api_call", "api_error"},

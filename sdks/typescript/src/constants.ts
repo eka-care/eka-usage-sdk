@@ -23,7 +23,7 @@ export const PRODUCTS = [
 export type Product = (typeof PRODUCTS)[number];
 
 export const METRIC_TYPES: Record<Product, readonly string[]> = {
-  ekascribe: ["transcription_minute", "transcription_session"],
+  ekascribe: ["transcription_minute", "transcription_session", "input_token", "output_token"],
   mr_ai: ["mr_record_upload", "mr_page_processed"],
   agent: ["chat_session", "tool_call", "input_token", "output_token", "message"],
   api: ["api_call", "api_error"],
